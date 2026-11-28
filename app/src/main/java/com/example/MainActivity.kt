@@ -739,7 +739,7 @@ fun MainScreen(
         activity?.onRemoteCheckInCallback = {
             if (currentPage == "dashboard") {
                 VibrationHelper.triggerVibration(context, isAlert = false)
-                val loc = LocationHelper.getLocationString(context)
+                val loc = LocationHelper.getLocationString(context, allowActiveRefresh = false)
                 model.checkInToday(loc)
                 infoBarNotification = "生存判定更新" to "打卡成功！您目前状态为 [正常存活中]，连续守护时间已递增。"
             }
@@ -758,7 +758,7 @@ fun MainScreen(
     var showUpgradeDialog by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         val savedVer = getSavedAppVersion(context)
-        val currentVer = "1.3.7 Dev Gen 2"
+        val currentVer = "1.3.7 Dev Gen 3"
         if (firstLaunchDone && savedVer != currentVer) {
             showUpgradeDialog = true
         }
@@ -896,6 +896,8 @@ fun MainScreen(
         }
     }
 
+    var permissionStep by remember { mutableIntStateOf(0) }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
@@ -906,17 +908,23 @@ fun MainScreen(
         } else {
             infoBarNotification = "权限不可用" to "由于未授予通知权限，系统将无法在您漏打卡时发出警告！请点击此栏授予权限。"
         }
+        if (permissionStep == 0) {
+            permissionStep = 1
+        }
     }
 
     val activityRecognitionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        // Handle physical activity permission result
+    ) { _ ->
+        if (permissionStep == 1) {
+            permissionStep = 2
+        }
     }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
+        permissionStep = 3
         if (results.values.any { it }) {
             LocationHelper.refreshLocation(context) { freshLoc ->
                 model.backfillTodayLocationIfMissing(freshLoc)
@@ -924,36 +932,44 @@ fun MainScreen(
         }
     }
 
-    // Auto check/schedule daily receiver and permissions on launch
-    LaunchedEffect(Unit) {
-        if (!checkNotificationPermission(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        
-        // Request Physical Activity (ACTIVITY_RECOGNITION) permission on Android 10+ (API 29+)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val activityGranted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACTIVITY_RECOGNITION
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!activityGranted) {
-                activityRecognitionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+    LaunchedEffect(permissionStep) {
+        when (permissionStep) {
+            0 -> {
+                if (!checkNotificationPermission(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    permissionStep = 1
+                }
+            }
+            1 -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    activityRecognitionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                } else {
+                    permissionStep = 2
+                }
+            }
+            2 -> {
+                if (!LocationHelper.checkLocationPermission(context)) {
+                    locationPermissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        )
+                    )
+                } else {
+                    permissionStep = 3
+                    LocationHelper.refreshLocation(context) { freshLoc ->
+                        model.backfillTodayLocationIfMissing(freshLoc)
+                    }
+                }
             }
         }
+    }
 
-        // Request Location permissions (ACCESS_FINE_LOCATION & ACCESS_COARSE_LOCATION)
-        if (!LocationHelper.checkLocationPermission(context)) {
-            locationPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                )
-            )
-        } else {
-            LocationHelper.refreshLocation(context) { freshLoc ->
-                model.backfillTodayLocationIfMissing(freshLoc)
-            }
-        }
+    // Auto check/schedule daily receiver and foreground service on launch
+    LaunchedEffect(Unit) {
         val customHour = getNotificationHour(context)
         val customMinute = getNotificationMinute(context)
         AlarmScheduler.scheduleDailyCheck(context, customHour, customMinute)
@@ -969,6 +985,8 @@ fun MainScreen(
     var enteredPassword by remember { mutableStateOf("") }
     var passwordError by remember { mutableStateOf(false) }
     var isDeveloperPageUnlocked by remember { mutableStateOf(false) }
+    var showMotorTestPasswordDialog by remember { mutableStateOf(false) }
+    var isMotorTestPageOpen by remember { mutableStateOf(false) }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -1018,7 +1036,10 @@ fun MainScreen(
             NavigationBar {
                 NavigationBarItem(
                     selected = currentPage == "dashboard",
-                    onClick = { currentPage = "dashboard" },
+                    onClick = {
+                        isMotorTestPageOpen = false
+                        currentPage = "dashboard"
+                    },
                     icon = { Icon(Icons.Filled.Home, contentDescription = getLocalizedText(activeLanguage, "nav_home")) },
                     label = { Text(getLocalizedText(activeLanguage, "nav_home")) },
                     colors = NavigationBarItemDefaults.colors(
@@ -1032,7 +1053,10 @@ fun MainScreen(
                 )
                 NavigationBarItem(
                     selected = currentPage == "logs",
-                    onClick = { currentPage = "logs" },
+                    onClick = {
+                        isMotorTestPageOpen = false
+                        currentPage = "logs"
+                    },
                     icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = getLocalizedText(activeLanguage, "nav_history")) },
                     label = { Text(getLocalizedText(activeLanguage, "nav_history")) },
                     colors = NavigationBarItemDefaults.colors(
@@ -1046,7 +1070,10 @@ fun MainScreen(
                 )
                 NavigationBarItem(
                     selected = currentPage == "settings",
-                    onClick = { currentPage = "settings" },
+                    onClick = {
+                        isMotorTestPageOpen = false
+                        currentPage = "settings"
+                    },
                     icon = { Icon(Icons.Filled.Settings, contentDescription = getLocalizedText(activeLanguage, "nav_settings")) },
                     label = { Text(getLocalizedText(activeLanguage, "nav_settings")) },
                     colors = NavigationBarItemDefaults.colors(
@@ -1119,6 +1146,10 @@ fun MainScreen(
                             passwordError = false
                         }
                     )
+                } else if (isMotorTestPageOpen) {
+                    MotorTestSubPage(
+                        onBack = { isMotorTestPageOpen = false }
+                    )
                 } else {
                     val isAnimationEnabled = isAnimationEnabledState
                     androidx.compose.animation.Crossfade(
@@ -1137,7 +1168,7 @@ fun MainScreen(
                             onInfoBarClose = { infoBarNotification = null },
                             onCheckIn = {
                                 VibrationHelper.triggerVibration(context, isAlert = false)
-                                val loc = LocationHelper.getLocationString(context)
+                                val loc = LocationHelper.getLocationString(context, allowActiveRefresh = false)
                                 model.checkInToday(loc)
                                 infoBarNotification = "生存判定更新" to "打卡成功！您目前状态为 [正常存活中]，连续守护时间已递增。"
                             },
@@ -1149,7 +1180,8 @@ fun MainScreen(
                             survivalTestament = survivalTestament,
                             activeLanguage = activeLanguage,
                             birthDate = userBirthDate,
-                            isAnimationEnabled = isAnimationEnabledState
+                            isAnimationEnabled = isAnimationEnabledState,
+                            onOpenMotorTestAuth = { showMotorTestPasswordDialog = true }
                         )
                     }
                     "logs" -> {
@@ -1225,14 +1257,24 @@ fun MainScreen(
                 }
                 }
 
+                if (showMotorTestPasswordDialog) {
+                    MotorTestPasswordDialog(
+                        onDismiss = { showMotorTestPasswordDialog = false },
+                        onUnlocked = {
+                            showMotorTestPasswordDialog = false
+                            isMotorTestPageOpen = true
+                        }
+                    )
+                }
+
                 if (showUpgradeDialog) {
                     androidx.compose.material3.AlertDialog(
                         onDismissRequest = { showUpgradeDialog = false },
                         title = {
-                            Text("版本 1.3.7 Dev Gen 2")
+                            Text("版本 1.3.7 Dev Gen 3")
                         },
                         text = {
-                            Text("已升级至 1.3.7 Dev Gen 2 版本。")
+                            Text("已升级至 1.3.7 Dev Gen 3 版本。")
                         },
                         confirmButton = {
                             TextButton(onClick = { showUpgradeDialog = false }) {
@@ -1679,7 +1721,8 @@ fun DashboardPage(
     survivalTestament: String,
     activeLanguage: String,
     birthDate: String,
-    isAnimationEnabled: Boolean
+    isAnimationEnabled: Boolean,
+    onOpenMotorTestAuth: () -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
     val context = LocalContext.current
@@ -1953,9 +1996,10 @@ fun DashboardPage(
             }
         }
 
-        // NEW FEATURE: Emergency SOS Morse Distress Beacon (离线求救震动信标)
+        // NEW FEATURE: Emergency SOS Morse Distress Beacon (离线求救振动信标)
         var isMorseVibrating by remember { mutableStateOf(false) }
         var bellClickCount by remember { mutableStateOf(0) }
+        var whiteDotClickCount by remember { mutableIntStateOf(0) }
         var showEmergencyCalls by remember { mutableStateOf(false) }
         val dContext = LocalContext.current
         var numberToCall by remember { mutableStateOf("") }
@@ -2042,7 +2086,7 @@ fun DashboardPage(
                 }
 
                 Text(
-                    text = "当您身处无法大声呼救、信号微弱等极端困境时，开启此信标可以让手机以最大功率循环震动并发出声响，发送国际常用「S.O.S」摩尔斯电码（... --- ...），发出规律的声音信号协助搜救人员精确感知您的方位。",
+                    text = "当您身处无法大声呼救、信号微弱等极端困境时，开启此信标可以让手机以最大功率循环振动并发出声响，发送国际常用「S.O.S」摩尔斯电码（... --- ...），发出规律的声音信号协助搜救人员精确感知您的方位。",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (isMorseVibrating) MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 16.sp
@@ -2053,13 +2097,38 @@ fun DashboardPage(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (isMorseVibrating) "🔴 SOS信标广播中..." else "⚪ 状态：就绪",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
+                    Row(
                         modifier = Modifier.weight(1f),
-                        color = if (isMorseVibrating) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isMorseVibrating) "🔴" else "⚪",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    if (!isMorseVibrating) {
+                                        whiteDotClickCount++
+                                        if (whiteDotClickCount >= 10) {
+                                            whiteDotClickCount = 0
+                                            onOpenMotorTestAuth()
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 8.dp, horizontal = 2.dp)
+                                .testTag("sos_white_dot_trigger")
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isMorseVibrating) "SOS信标广播中..." else "状态：就绪",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isMorseVibrating) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
@@ -2387,7 +2456,7 @@ fun HistoryLogsPage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(18.dp),
+            .padding(start = 18.dp, top = 18.dp, end = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
  
@@ -2446,12 +2515,20 @@ fun HistoryLogsPage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
+                contentPadding = PaddingValues(bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(
                     items = allRecords,
                     key = { record -> record.date }
                 ) { record ->
+                    val checkInTimeStr = remember(record.timestamp) {
+                        if (record.timestamp > 0L) {
+                            SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(record.timestamp))
+                        } else {
+                            "--:--:--"
+                        }
+                    }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.medium,
@@ -2485,6 +2562,12 @@ fun HistoryLogsPage(
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "🕒 打卡时间: $checkInTimeStr",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
@@ -2771,13 +2854,6 @@ fun SettingsPage(
                 .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-        Text(
-            text = getLocalizedText(activeLanguage, "app_title"),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-
         // SECTION 1: Personalization (M3 Style)
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -4323,7 +4399,7 @@ fun SystemAccessCheckOverlay(
                 )
 
                 Text(
-                    text = "本程序是单机离线生命守护工具。当您失联时，依靠定时闹钟和高强度震动发出警报。若以下权限未启用，守护将完全失效。",
+                    text = "本程序是单机离线生命守护工具。当您失联时，依靠定时闹钟和高强度振动发出警报。若以下权限未启用，守护将完全失效。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,

@@ -56,6 +56,76 @@ object VibrationHelper {
         }
     }
 
+    fun hasVibrator(context: Context): Boolean {
+        return try {
+            getVibrator(context)?.hasVibrator() == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun hasAmplitudeControl(context: Context): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                getVibrator(context)?.hasAmplitudeControl() == true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun startMotorLoopTest(
+        context: Context,
+        onDurationMs: Long,
+        offDurationMs: Long,
+        amplitude: Int = 255
+    ) {
+        val appContext = context.applicationContext
+        stopVibration(appContext)
+        try {
+            val vibrator = getVibrator(appContext) ?: return
+            if (!vibrator.hasVibrator()) return
+
+            val safeOn = onDurationMs.coerceIn(20L, 3000L)
+            val safeOff = offDurationMs.coerceIn(0L, 3000L)
+            val audioAttributes = AudioAttributes.Builder()
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .build()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val effectiveAmp = if (vibrator.hasAmplitudeControl()) {
+                    amplitude.coerceIn(1, 255)
+                } else {
+                    VibrationEffect.DEFAULT_AMPLITUDE
+                }
+                val effect = if (safeOff == 0L) {
+                    VibrationEffect.createWaveform(longArrayOf(500L), intArrayOf(effectiveAmp), 0)
+                } else {
+                    VibrationEffect.createWaveform(
+                        longArrayOf(0L, safeOn, safeOff),
+                        intArrayOf(0, effectiveAmp, 0),
+                        0
+                    )
+                }
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(effect, audioAttributes)
+            } else {
+                val timings = if (safeOff == 0L) {
+                    longArrayOf(0L, 500L)
+                } else {
+                    longArrayOf(0L, safeOn, safeOff)
+                }
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(timings, 0)
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
     fun triggerVibration(context: Context, isAlert: Boolean = false) {
         val appContext = context.applicationContext
         try {

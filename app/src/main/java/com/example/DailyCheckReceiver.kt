@@ -185,7 +185,6 @@ class DailyCheckReceiver : BroadcastReceiver() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val prefs = context.getSharedPreferences("huolileme_settings", Context.MODE_PRIVATE)
         val btnLabel = context.getString(R.string.quick_check_in)
 
         val builder = NotificationCompat.Builder(context, channelId)
